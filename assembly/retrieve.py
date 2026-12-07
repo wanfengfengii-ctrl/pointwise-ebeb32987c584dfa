@@ -9,11 +9,11 @@ def deserialize_release(value):
     return ReleaseReceipt(**json.loads(value))
 
 
-def get_release(db, request_id):
+def get_release(db, request_id, cut_unreachable=False):
     row = get_saved_release_request(db, request_id)
     if row is None:
         raise BusinessError(404, 'unknown_release_request', request_id=request_id)
     set_id, state, payload = row
     if state == 'signed':
         return asdict(deserialize_release(payload))
-    return pending_release(db, request_id, set_id)
+    return pending_release(db, request_id, set_id, cut_unreachable)

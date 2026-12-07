@@ -66,6 +66,18 @@ CREATE TABLE IF NOT EXISTS release_requests (
     state TEXT NOT NULL CHECK(state IN ('pending', 'signed')),
     payload TEXT
 );
+CREATE TABLE IF NOT EXISTS exchanges (
+    exchange_id TEXT PRIMARY KEY,
+    policy TEXT NOT NULL CHECK(policy IN ('reserve', 'race')),
+    signature TEXT NOT NULL,
+    participants TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending', 'installed', 'original', 'swapped')),
+    receipt TEXT
+);
+CREATE TABLE IF NOT EXISTS exchange_sets (
+    set_id TEXT PRIMARY KEY,
+    exchange_id TEXT NOT NULL REFERENCES exchanges(exchange_id)
+);
 '''
 
 

@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import asdict
 from http.server import ThreadingHTTPServer
 
+from cut.exchange import execute_exchange, get_exchange, lodge_exchange
 from cut.handoff import get_handoff, return_piece
 from cut.intake import accept_cut, get_intake
 from cut.store import cut_transaction, find_intake_by_request, find_intake_by_responsibility, open_cut_store
@@ -35,6 +36,14 @@ class CutRequestHandler(JsonHandler):
         if method == 'POST' and path == ('cuts', 'accept'):
             return self._accept(body)
         with closing(open_cut_store(self.server.db_path)) as db:
+            if method == 'POST' and path == ('cut-exchanges',):
+                return lodge_exchange(db, body)
+            if len(path) >= 2 and path[0] == 'cut-exchanges':
+                exchange_id = identifier(path[1], 'exchange_id')
+                if method == 'GET' and len(path) == 2:
+                    return 200, get_exchange(db, exchange_id)
+                if method == 'POST' and len(path) == 3 and path[2] == 'execute':
+                    return execute_exchange(db, self.server.peer, exchange_id, body)
             if method == 'POST' and path == ('cuts', 'return'):
                 with cut_transaction(db):
                     receipt, created = return_piece(db, body)

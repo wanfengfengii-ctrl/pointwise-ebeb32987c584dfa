@@ -3,7 +3,10 @@ from contextlib import closing
 from dataclasses import asdict
 from http.server import ThreadingHTTPServer
 
-from assembly.release import sign_release
+from assembly.exchange import (exchange_payload, load_exchange, load_exchange_for_set,
+                               refresh_exchange, save_exchange, validate_new_exchange,
+                               validate_participants)
+from assembly.release import get_saved_release_request, sign_release
 from assembly.retrieve import get_release
 from bench.assignment import assign_fixture, get_fixture_use
 from bench.calibration import record_calibration
@@ -17,7 +20,8 @@ from pattern.join_rules import joint_anchor_keys
 from pattern.pieces import get_piece_spec
 from pattern.revisions import get_frozen_revision
 from pattern.sets import get_set_configuration, initialize_set
-from workshop_http import BusinessError, JsonHandler, fields, identifier, peer_address, request_json, server_url, unique_ids
+from workshop_http import (BusinessError, JsonHandler, fields, fingerprint, identifier,
+                           peer_address, request_json, server_url, unique_ids)
 
 
 class WorkshopRequestHandler(JsonHandler):
@@ -77,6 +81,47 @@ class WorkshopRequestHandler(JsonHandler):
         return 200, {'request_id': trial_id, 'delivery': dispatch_followup(db, self.server.peer, trial_id,
                                                                         delivery_id, piece_ids)}
 
+    def _create_exchange(self, db, body):
+        fields(body, ('exchange_id', 'participants'))
+        exchange_id = identifier(body['exchange_id'], 'exchange_id')
+        participants = validate_participants(body['participants'])
+        signature = fingerprint({'exchange_id': exchange_id, 'participants': participants})
+        prior = load_exchange(db, exchange_id)
+        if prior is not None:
+            if prior['signature'] != signature:
+                raise BusinessError(409, 'exchange_request_conflict', exchange_id=exchange_id)
+            confirmed = prior['state'] != 'pending'
+            row, blockers = refresh_exchange(db, self.server.peer, prior)
+            if confirmed:
+                return 200, exchange_payload(row, blockers)
+            return (201 if row['state'] != 'pending' else 202), exchange_payload(row, blockers)
+        validate_new_exchange(db, participants)
+        with fit_transaction(db):
+            save_exchange(db, exchange_id, signature, participants)
+        row, blockers = refresh_exchange(db, self.server.peer, load_exchange(db, exchange_id))
+        return (201 if row['state'] != 'pending' else 202), exchange_payload(row, blockers)
+
+    def _get_exchange(self, db, exchange_id):
+        exchange_id = identifier(exchange_id, 'exchange_id')
+        row = load_exchange(db, exchange_id)
+        if row is None:
+            raise BusinessError(404, 'unknown_exchange', exchange_id=exchange_id)
+        row, blockers = refresh_exchange(db, self.server.peer, row)
+        return 200, exchange_payload(row, blockers)
+
+    def _get_release(self, db, request_id):
+        request_id = identifier(request_id, 'request_id')
+        saved = get_saved_release_request(db, request_id)
+        if saved is None:
+            raise BusinessError(404, 'unknown_release_request', request_id=request_id)
+        unreachable = False
+        if saved[1] != 'signed':
+            exchange = load_exchange_for_set(db, saved[0])
+            if exchange is not None:
+                _, blockers = refresh_exchange(db, self.server.peer, exchange)
+                unreachable = any(item.get('reason') == 'cut_unreachable' for item in blockers)
+        return 200, get_release(db, request_id, unreachable)
+
     def _get(self, db, path):
         name = path[0]
         if name == 'duties' and len(path) == 3:
@@ -98,8 +143,6 @@ class WorkshopRequestHandler(JsonHandler):
                 return 200, asdict(get_set_configuration(db, key))
             if name == 'trials':
                 return 200, get_trial_decision(db, key)
-            if name == 'releases':
-                return 200, get_release(db, key)
         raise BusinessError(404, 'unknown_route')
 
     def route(self, method, path, query, body):
@@ -108,7 +151,15 @@ class WorkshopRequestHandler(JsonHandler):
                 return self._trial(db, body, query)
             if query:
                 raise BusinessError(400, 'invalid_query')
+            if method == 'POST' and path == ('exchanges',):
+                return self._create_exchange(db, body)
+            if method == 'GET' and len(path) == 2 and path[0] == 'exchanges':
+                return self._get_exchange(db, path[1])
+            if method == 'POST' and path == ('releases',):
+                return sign_release(db, body, self.server.peer)
             if method == 'GET':
+                if len(path) == 2 and path[0] == 'releases':
+                    return self._get_release(db, path[1])
                 with fit_transaction(db):
                     return self._get(db, path)
             if path == ('bench', 'use'):
@@ -118,7 +169,6 @@ class WorkshopRequestHandler(JsonHandler):
             writes = {
                 ('patterns', 'freeze'): freeze_pattern, ('sets', 'init'): self._initialize,
                 ('bench', 'fixtures'): record_fixture, ('bench', 'calibrations'): record_calibration,
-                ('releases',): sign_release,
             }
             action = writes.get(path)
             if action is None:

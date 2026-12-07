@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS handoffs (
     payload TEXT NOT NULL,
     PRIMARY KEY(set_id, piece_id)
 );
+CREATE TABLE IF NOT EXISTS cut_exchanges (
+    exchange_id TEXT PRIMARY KEY,
+    policy TEXT NOT NULL CHECK(policy IN ('reserve', 'race')),
+    signature TEXT NOT NULL,
+    participants TEXT NOT NULL,
+    execute_signature TEXT,
+    receipt TEXT
+);
 '''
 
 
